@@ -1,10 +1,5 @@
-// Minimal WebSocket Relay Server for Critter Combat TCG P2P Signaling
-// Run with: node server.js
-// Or deploy to any Node.js hosting (Railway, Render, Fly.io, etc.)
-
 const WebSocket = require('ws');
 const http = require('http');
-
 const PORT = process.env.PORT || 3000;
 
 const server = http.createServer((req, res) => {
@@ -13,8 +8,8 @@ const server = http.createServer((req, res) => {
 });
 
 const wss = new WebSocket.Server({ server });
-
-const rooms = {}; // { roomId: [ws1, ws2, ...] }
+const rooms = {};
+const roomState = {};
 
 wss.on('connection', (ws) => {
   ws._room = null;
@@ -22,24 +17,24 @@ wss.on('connection', (ws) => {
   ws.on('message', (raw) => {
     try {
       const msg = JSON.parse(raw);
-
-      // Join room
       if (msg.roomId) {
-        // Leave previous room
         if (ws._room && rooms[ws._room]) {
           rooms[ws._room] = rooms[ws._room].filter(c => c !== ws);
         }
         ws._room = msg.roomId;
         if (!rooms[msg.roomId]) rooms[msg.roomId] = [];
+        if (!roomState[msg.roomId]) roomState[msg.roomId] = { offer: null, answer: null };
         rooms[msg.roomId].push(ws);
-        ws.send(JSON.stringify({ type: 'joined', roomId: msg.roomId, peers: rooms[msg.roomId].length }));
-        // Notify others in room
-        broadcast(ws._room, { type: 'peerJoined', peers: rooms[msg.roomId].length }, ws);
+        const peerCount = rooms[msg.roomId].length;
+        ws.send(JSON.stringify({ type: 'joined', roomId: msg.roomId, peers: peerCount }));
+        broadcast(ws._room, { type: 'peerJoined', peers: peerCount }, ws);
+        if (roomState[msg.roomId].offer) ws.send(JSON.stringify(roomState[msg.roomId].offer));
+        if (roomState[msg.roomId].answer) ws.send(JSON.stringify(roomState[msg.roomId].answer));
         return;
       }
-
-      // Broadcast any other message to room peers
       if (ws._room) {
+        if (msg.type === 'offer') roomState[ws._room].offer = msg;
+        if (msg.type === 'answer') roomState[ws._room].answer = msg;
         broadcast(ws._room, msg, ws);
       }
     } catch (e) {
@@ -51,12 +46,11 @@ wss.on('connection', (ws) => {
     if (ws._room && rooms[ws._room]) {
       rooms[ws._room] = rooms[ws._room].filter(c => c !== ws);
       broadcast(ws._room, { type: 'peerLeft', peers: rooms[ws._room].length });
-      if (rooms[ws._room].length === 0) delete rooms[ws._room];
+      if (rooms[ws._room].length === 0) {
+        delete rooms[ws._room];
+        delete roomState[ws._room];
+      }
     }
-  });
-
-  ws.on('error', (e) => {
-    console.warn('WS error:', e.message);
   });
 });
 
@@ -71,6 +65,5 @@ function broadcast(roomId, msg, excludeWs) {
 }
 
 server.listen(PORT, () => {
-  console.log(`Relay server running on port ${PORT}`);
-  console.log(`WebSocket: ws://localhost:${PORT}`);
+  console.log(`Relay running on port ${PORT}`);
 });
